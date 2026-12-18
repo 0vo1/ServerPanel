@@ -281,23 +281,19 @@ else
   OPENED=0
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
     ufw allow "${PORT}/tcp" >/dev/null 2>&1 || true
-    ufw allow 21000:23000/tcp >/dev/null 2>&1 || true
-    ufw allow 21000:23000/udp >/dev/null 2>&1 || true
-    ufw allow 30000:30100/tcp >/dev/null 2>&1 || true
-    ufw allow 30000:30100/udp >/dev/null 2>&1 || true
-    OPENED=1; ok "ufw rules added (panel ${PORT}, configs 21000-23000 & 30000-30100)"
+    ufw allow 443/tcp >/dev/null 2>&1 || true
+    ufw allow 443/udp >/dev/null 2>&1 || true
+    OPENED=1; ok "ufw rules added (panel ${PORT}, configs 443)"
   fi
   if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
     firewall-cmd --permanent --add-port="${PORT}/tcp" >/dev/null 2>&1 || true
-    firewall-cmd --permanent --add-port=21000-23000/tcp >/dev/null 2>&1 || true
-    firewall-cmd --permanent --add-port=21000-23000/udp >/dev/null 2>&1 || true
-    firewall-cmd --permanent --add-port=30000-30100/tcp >/dev/null 2>&1 || true
-    firewall-cmd --permanent --add-port=30000-30100/udp >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port=443/tcp >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port=443/udp >/dev/null 2>&1 || true
     firewall-cmd --reload >/dev/null 2>&1 || true
     OPENED=1; ok "firewalld rules added"
   fi
   if [ "$OPENED" = "0" ]; then
-    warn "no active ufw/firewalld detected — open port ${PORT} and 21000-23000 (tcp/udp) in your cloud firewall / security group"
+    warn "no active ufw/firewalld detected — open panel port ${PORT} and TCP 443 in your cloud firewall / security group"
   fi
 fi
 
@@ -319,7 +315,7 @@ ${GRN}+--------------------------------------------------------------------+${NC
   Data directory : ${INSTALL_DIR}/data
   Xray-core      : ${XRAY_LINE}
   Keep-alive     : ${KEEP_LINE}
-  Default configs: auto-generated for every protocol in every location
+  Default configs: 12 configs ready, ALL on port 443
 
   Useful commands:
     systemctl status ${SERVICE_NAME}        service state
@@ -328,12 +324,12 @@ ${GRN}+--------------------------------------------------------------------+${NC
 
   Next steps:
     1. Open the panel URL and log in with the password above.
-    2. Log in, open CONTROL.EXE and set the public host (IP or domain)
-       if the server has a domain, then Apply.
-    3. Open CONFIGS.EXE: 300 default configs are ready to copy/export.
-    4. Make sure port ${PORT} and config ports 21000-23000 are allowed
-       in your provider firewall / security group.
+    2. Check the "Server & Xray" page: Xray must be running and
+       listening on port 443.
+    3. Open the "Configs" page and copy a link (or the subscription URL).
+    4. Make sure TCP ${PORT} (panel) and TCP 443 (configs) are allowed in
+       your provider firewall / security group.
 
-  Note: if the panel was accessed via a CDN/proxy, set Panel host in
-  CONTROL.EXE (for example vpn.example.com) so links use that host.
+  Note: if you have a domain, open Settings in the panel and set the
+  server address (for example vpn.example.com) so links use that host.
 EOF

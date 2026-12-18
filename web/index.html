@@ -1,267 +1,89 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="fa" dir="rtl">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ServerPanel 1.01 — Admin Workstation</title>
+<title>ServerPanel 1.01 — پنل مدیریت</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230000aa'/%3E%3Crect x='2' y='3' width='12' height='10' fill='%23ffffff'/%3E%3Crect x='3' y='4' width='10' height='3' fill='%2300aaaa'/%3E%3Crect x='4' y='9' width='2' height='3' fill='%230000aa'/%3E%3Crect x='7' y='8' width='2' height='4' fill='%2300aa00'/%3E%3Crect x='10' y='9' width='2' height='3' fill='%23aa0000'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 
-<!-- ============================================================
-     LOGIN SCREEN — WINDOWS 1.01 EGA LOGON
-============================================================ -->
+<!-- ============================== LOGIN ============================== -->
 <div id="loginScreen">
-  <div class="w1-logon-top">
-    <span class="w1-logon-top-title" id="loginTopTitle">SERVERPANEL ADMIN WORKSTATION</span>
-    <span class="w1-logon-top-ver">SP-DOS 3.10 / EGA 640x350</span>
+  <div class="login-top">
+    <span id="loginTopTitle">SERVERPANEL ADMIN WORKSTATION</span>
+    <span class="login-ver">SP-DOS 3.10 / EGA</span>
   </div>
-
-  <div class="w1-logon-center">
-    <div class="w1-logon-left">
-      <div class="w1-brand-box">
-        <div class="w1-brand-ms">SERVERPANEL SYSTEMS</div>
-        <div class="w1-brand-row">
-          <div id="loginLogo"></div>
-          <div class="w1-brand-win">ServerPanel</div>
-        </div>
-        <div class="w1-brand-ver">Version 1.01 — Full Protocol / Full Location</div>
+  <div class="login-center">
+    <div class="login-box">
+      <div class="login-brand">
+        <div class="login-brand-name">ServerPanel</div>
+        <div class="login-brand-sub">نسخه 1.01 — پنل مدیریت VPN</div>
       </div>
-      <div class="w1-logon-sub">To begin, click your user name</div>
-    </div>
-
-    <div class="w1-logon-divider"></div>
-
-    <div class="w1-logon-right">
-      <div class="w1-user-card" id="userTile">
-        <div class="w1-user-pic" id="loginAvatarSlot"></div>
-        <div class="w1-user-info">
-          <div class="w1-user-name">admin</div>
-          <div class="w1-user-role">Computer administrator</div>
-
-          <div class="w1-pw-box hidden" id="passwordArea">
-            <div style="font-size:12px; font-weight:bold;">Type your password</div>
-            <div class="w1-pw-controls">
-              <input type="password" id="loginPass" autocomplete="off">
-              <button class="w1-go-btn" id="btnLogin" type="button" title="Log On">→</button>
-              <button class="w1-hint-btn" id="btnHint" type="button" title="Password Hint">?</button>
-            </div>
-            <div class="w1-hint-balloon hidden" id="hintBalloon"></div>
-          </div>
+      <div class="login-form">
+        <div class="login-hint">برای ورود، رمز مدیر را وارد کنید</div>
+        <div class="login-row">
+          <input type="password" id="loginPass" placeholder="رمز عبور" autocomplete="current-password">
+          <button class="btn primary" id="btnLogin" type="button">ورود</button>
         </div>
+        <div class="login-error hidden" id="loginError"></div>
+        <div class="login-tip" id="loginTip">راهنما: رمز پیش‌فرض در فایل /etc/serverpanel/panel.env ذخیره شده است.</div>
       </div>
     </div>
   </div>
-
-  <div class="w1-logon-bottom">
-    <button class="w1-turnoff-btn" id="welcomeTurnOff" type="button">
-      <span class="w1-power-badge">⏻</span>
-      <span>Restart session</span>
-    </button>
-    <div class="w1-logon-note" id="loginNote">
-      Full-protocol Xray panel · Auto default configs · InstaBox keep-alive.
-    </div>
+  <div class="login-bottom">
+    <span>همه کانفیگ‌ها روی پورت 443 · Xray-core · InstaBox Keep-Alive</span>
   </div>
 </div>
 
-<!-- ============================================================
-     TILED WORKSPACE + BOTTOM ICON AREA
-============================================================ -->
-<div id="dashboard" class="hidden">
-  <div id="workspace">
+<!-- ============================== APP ============================== -->
+<div id="app" class="hidden">
+  <header id="topbar">
+    <div class="brand"><span class="brand-logo"></span> ServerPanel 1.01</div>
+    <div id="topStatus" class="top-status"></div>
+    <button class="btn mini" id="btnLogout" type="button">خروج</button>
+  </header>
 
-    <!-- SP-DOS Executive -->
-    <div class="w1-win active" id="winExec" data-icon="exec" data-title="SP-DOS Executive">
-      <div class="w1-titlebar">
-        <div class="w1-sysbox" title="System Menu (Double-click for End Session)"><div class="w1-sys-glyph"></div></div>
-        <div class="w1-title-text">SP-DOS Executive</div>
-        <div class="w1-right-ctrls">
-          <button class="w1-tbtn" data-act="icon" title="Icon (Minimize)" type="button">▼</button>
-          <button class="w1-tbtn" data-act="zoom" title="Zoom (Maximize)" type="button">↑</button>
-        </div>
-      </div>
-      <div class="w1-menubar" data-win="winExec"></div>
-      <div class="w1-body">
-        <div class="exec-drives" id="execDrives"></div>
-        <div style="padding:5px 10px; border-bottom:1px solid #000; background:#aaaaaa; font-size:11px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-          <b>Quick Launch:</b>
-          <button class="w1-btn mini" data-open="winDash" type="button">Dashboard</button>
-          <button class="w1-btn mini" data-open="winInbounds" type="button">Inbounds</button>
-          <button class="w1-btn mini" data-open="winClients" type="button">Clients</button>
-          <button class="w1-btn mini" data-open="winConfigs" type="button">Configs</button>
-          <button class="w1-btn mini" data-open="winLocations" type="button">Locations</button>
-          <button class="w1-btn mini" data-open="winKeep" type="button">Keep-Alive</button>
-          <button class="w1-btn mini" data-open="winControl" type="button">Control Panel</button>
-          <button class="w1-btn mini" data-open="winTerm" type="button">Terminal</button>
-        </div>
-        <div class="exec-grid" id="execGrid"></div>
-      </div>
-    </div>
+  <nav id="nav">
+    <button class="nav-btn active" data-page="dashboard" type="button">داشبورد</button>
+    <button class="nav-btn" data-page="configs" type="button">کانفیگ‌ها</button>
+    <button class="nav-btn" data-page="users" type="button">کاربران</button>
+    <button class="nav-btn" data-page="server" type="button">سرور و Xray</button>
+    <button class="nav-btn" data-page="locations" type="button">لوکیشن‌ها</button>
+    <button class="nav-btn" data-page="keep" type="button">Keep-Alive</button>
+    <button class="nav-btn" data-page="terminal" type="button">ترمینال</button>
+    <button class="nav-btn" data-page="settings" type="button">تنظیمات</button>
+  </nav>
 
-    <!-- System Dashboard -->
-    <div class="w1-win hidden" id="winDash" data-icon="dash" data-title="System Dashboard">
-      <div class="w1-titlebar">
-        <div class="w1-sysbox"><div class="w1-sys-glyph"></div></div>
-        <div class="w1-title-text">System Dashboard — Admin Console</div>
-        <div class="w1-right-ctrls">
-          <button class="w1-tbtn" data-act="icon" title="Icon (Minimize)" type="button">▼</button>
-          <button class="w1-tbtn" data-act="zoom" title="Zoom (Maximize)" type="button">↑</button>
-        </div>
+  <main id="page">
+    <section class="win">
+      <div class="win-title">
+        <span id="pageTitle">داشبورد</span>
+        <span id="pageSub" class="win-title-sub"></span>
       </div>
-      <div class="w1-menubar" data-win="winDash"></div>
-      <div class="w1-body pad" id="bodyDash"></div>
-    </div>
+      <div class="win-body" id="pageBody"></div>
+    </section>
+  </main>
 
-    <!-- Inbounds -->
-    <div class="w1-win hidden" id="winInbounds" data-icon="network" data-title="Inbounds">
-      <div class="w1-titlebar">
-        <div class="w1-sysbox"><div class="w1-sys-glyph"></div></div>
-        <div class="w1-title-text">Inbounds — XRAY.DB</div>
-        <div class="w1-right-ctrls">
-          <button class="w1-tbtn" data-act="icon" title="Icon (Minimize)" type="button">▼</button>
-          <button class="w1-tbtn" data-act="zoom" title="Zoom (Maximize)" type="button">↑</button>
-        </div>
-      </div>
-      <div class="w1-menubar" data-win="winInbounds"></div>
-      <div class="w1-body pad" id="bodyInbounds"></div>
-    </div>
-
-    <!-- Clients -->
-    <div class="w1-win hidden" id="winClients" data-icon="users" data-title="Clients">
-      <div class="w1-titlebar">
-        <div class="w1-sysbox"><div class="w1-sys-glyph"></div></div>
-        <div class="w1-title-text">Clients — USERS.DAT</div>
-        <div class="w1-right-ctrls">
-          <button class="w1-tbtn" data-act="icon" title="Icon (Minimize)" type="button">▼</button>
-          <button class="w1-tbtn" data-act="zoom" title="Zoom (Maximize)" type="button">↑</button>
-        </div>
-      </div>
-      <div class="w1-menubar" data-win="winClients"></div>
-      <div class="w1-body pad" id="bodyClients"></div>
-    </div>
-
-    <!-- Configs / Subscriptions -->
-    <div class="w1-win hidden" id="winConfigs" data-icon="key" data-title="Configs &amp; Subscriptions">
-      <div class="w1-titlebar">
-        <div class="w1-sysbox"><div class="w1-sys-glyph"></div></div>
-        <div class="w1-title-text">Configs &amp; Subscriptions — LINKS.DAT</div>
-        <div class="w1-right-ctrls">
-          <button class="w1-tbtn" data-act="icon" title="Icon (Minimize)" type="button">▼</button>
-          <button class="w1-tbtn" data-act="zoom" title="Zoom (Maximize)" type="button">↑</button>
-        </div>
-      </div>
-      <div class="w1-menubar" data-win="winConfigs"></div>
-      <div class="w1-body pad" id="bodyConfigs"></div>
-    </div>
-
-    <!-- Locations -->
-    <div class="w1-win hidden" id="winLocations" data-icon="globe" data-title="Locations">
-      <div class="w1-titlebar">
-        <div class="w1-sysbox"><div class="w1-sys-glyph"></div></div>
-        <div class="w1-title-text">Locations — GEO.DAT</div>
-        <div class="w1-right-ctrls">
-          <button class="w1-tbtn" data-act="icon" title="Icon (Minimize)" type="button">▼</button>
-          <button class="w1-tbtn" data-act="zoom" title="Zoom (Maximize)" type="button">↑</button>
-        </div>
-      </div>
-      <div class="w1-menubar" data-win="winLocations"></div>
-      <div class="w1-body pad" id="bodyLocations"></div>
-    </div>
-
-    <!-- Keep-Alive -->
-    <div class="w1-win hidden" id="winKeep" data-icon="power" data-title="InstaBox Keep-Alive">
-      <div class="w1-titlebar">
-        <div class="w1-sysbox"><div class="w1-sys-glyph"></div></div>
-        <div class="w1-title-text">InstaBox Keep-Alive — KEEP.EXE</div>
-        <div class="w1-right-ctrls">
-          <button class="w1-tbtn" data-act="icon" title="Icon (Minimize)" type="button">▼</button>
-          <button class="w1-tbtn" data-act="zoom" title="Zoom (Maximize)" type="button">↑</button>
-        </div>
-      </div>
-      <div class="w1-menubar" data-win="winKeep"></div>
-      <div class="w1-body pad" id="bodyKeep"></div>
-    </div>
-
-    <!-- Control Panel -->
-    <div class="w1-win hidden" id="winControl" data-icon="control" data-title="Control Panel">
-      <div class="w1-titlebar">
-        <div class="w1-sysbox"><div class="w1-sys-glyph"></div></div>
-        <div class="w1-title-text">Control Panel</div>
-        <div class="w1-right-ctrls">
-          <button class="w1-tbtn" data-act="icon" title="Icon (Minimize)" type="button">▼</button>
-          <button class="w1-tbtn" data-act="zoom" title="Zoom (Maximize)" type="button">↑</button>
-        </div>
-      </div>
-      <div class="w1-menubar" data-win="winControl"></div>
-      <div class="w1-body pad" id="bodyControl"></div>
-    </div>
-
-    <!-- Terminal -->
-    <div class="w1-win hidden" id="winTerm" data-icon="term" data-title="Terminal">
-      <div class="w1-titlebar">
-        <div class="w1-sysbox"><div class="w1-sys-glyph"></div></div>
-        <div class="w1-title-text">Terminal — COMMAND.COM</div>
-        <div class="w1-right-ctrls">
-          <button class="w1-tbtn" data-act="icon" title="Icon (Minimize)" type="button">▼</button>
-          <button class="w1-tbtn" data-act="zoom" title="Zoom (Maximize)" type="button">↑</button>
-        </div>
-      </div>
-      <div class="w1-menubar" data-win="winTerm"></div>
-      <div class="w1-body" style="overflow:hidden;">
-        <div class="w1-term-body" id="termOut">
-          <div>ServerPanel(R) SP-DOS(R) Version 3.10</div>
-          <div>(C)Copyright ServerPanel Systems 1985-2026.</div>
-          <div style="margin-bottom:6px;">Type HELP for commands.</div>
-          <div id="termHist"></div>
-          <div class="w1-term-line">
-            <span>C:\PANEL&gt;</span>
-            <input type="text" class="w1-term-in" id="termIn" autocomplete="off" spellcheck="false">
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Notepad -->
-    <div class="w1-win hidden" id="winNotepad" data-icon="notepad" data-title="Notepad">
-      <div class="w1-titlebar">
-        <div class="w1-sysbox"><div class="w1-sys-glyph"></div></div>
-        <div class="w1-title-text" id="notepadTitle">Notepad - README.TXT</div>
-        <div class="w1-right-ctrls">
-          <button class="w1-tbtn" data-act="icon" title="Icon (Minimize)" type="button">▼</button>
-          <button class="w1-tbtn" data-act="zoom" title="Zoom (Maximize)" type="button">↑</button>
-        </div>
-      </div>
-      <div class="w1-menubar" data-win="winNotepad"></div>
-      <div class="w1-body">
-        <textarea class="w1-notepad-area" id="notepadArea" spellcheck="false"></textarea>
-      </div>
-    </div>
-
-  </div><!-- /workspace -->
-
-  <div id="iconArea">
-    <div class="tray-right-info">
-      <button class="w1-btn mini" id="btnLogOffTray" type="button">Log Off</button>
-      <button class="w1-btn mini" id="btnEndSessionTray" type="button">End Session</button>
-      <span class="tray-clock-text" id="trayClockText">12:00 PM</span>
-    </div>
-  </div>
+  <footer id="tray">
+    <span id="trayHost"></span>
+    <span id="trayClock"></span>
+  </footer>
 </div>
 
-<!-- Modal + system menu + toast -->
-<div class="w1-modal-backdrop hidden" id="genericModal">
-  <div class="w1-dialog" id="gmDialog">
-    <div class="w1-dialog-title">
-      <div class="w1-dialog-sys"><div class="w1-sys-glyph"></div></div>
-      <span id="gmTitle">Dialog</span>
+<!-- ============================== MODAL ============================== -->
+<div id="modal" class="modal-backdrop hidden">
+  <div class="dialog" id="dialog">
+    <div class="dialog-title">
+      <span id="modalTitle">پیام</span>
+      <button class="dialog-x" id="modalClose" type="button" title="بستن">✕</button>
     </div>
-    <div class="w1-dialog-body" id="gmBody"></div>
-    <div class="w1-dialog-btns" id="gmBtns"></div>
+    <div class="dialog-body" id="modalBody"></div>
+    <div class="dialog-btns" id="modalBtns"></div>
   </div>
 </div>
-<div class="w1-sysmenu-dd hidden" id="sysMenuPopup"></div>
-<div class="sp-toast hidden" id="toast"></div>
+<div id="toast" class="toast hidden"></div>
 
 <script src="/app.js"></script>
 </body>

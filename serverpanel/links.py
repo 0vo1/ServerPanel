@@ -39,12 +39,16 @@ def _q(params):
 def _sni(state, inb, loc, host):
     if inb["security"] == "reality":
         return inb.get("serverName") or state["settings"].get("realityDest", "www.cloudflare.com").split(":")[0]
+    tpl = TEMPLATE_MAP.get(inb.get("templateId"), {})
+    if tpl.get("route") == "sni":
+        # Fixed server name routed by the 443 front to this backend.
+        return inb.get("serverName") or tpl.get("routeValue") or host
     return (loc or {}).get("sni") or inb.get("serverName") or _pub_host(host)
 
 
 def config_remark(inb, cl, loc):
     tpl = TEMPLATE_MAP.get(inb["templateId"], {"name": inb["templateId"]})
-    base = f"{loc['flag']} {loc['name']} | {tpl['name']}"
+    base = tpl["name"]
     email = (cl or {}).get("email", "")
     if email and not email.startswith("default@"):
         base += " · " + email.split("@")[0]
@@ -140,6 +144,7 @@ def link_for(state, inb, cl, fallback_host=""):
             "path": service if net == "grpc" else path,
             "tls": "tls" if sec == "tls" else "", "sni": sni,
             "alpn": inb.get("alpn") or "", "fp": fp if sec != "none" else "",
+            "allowInsecure": "1" if sec == "tls" else "",
         }
         if net == "grpc":
             obj["type"] = "gun"

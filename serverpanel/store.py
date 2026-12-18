@@ -6,17 +6,18 @@ import threading
 import time
 
 from . import crypto
-from .catalog import TEMPLATES, TEMPLATE_MAP, DEFAULT_LOCATIONS
+from .catalog import (TEMPLATES, TEMPLATE_MAP, DEFAULT_LOCATIONS, DEFAULT_TEMPLATES,
+                      SHARED_PORT)
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.environ.get("SP_DATA_DIR") or os.path.join(BASE_DIR, "data")
 WEB_DIR = os.path.join(BASE_DIR, "web")
 STATE_FILE = os.path.join(DATA_DIR, "state.json")
 
+STATE_VERSION = 3
 _lock = threading.RLock()
 _state = None
 
-AUTO_PORT_BASE = 21000
 CUSTOM_PORT_BASE = 30000
 
 
@@ -43,32 +44,60 @@ def _default_settings():
         "xrayBin": os.environ.get("XRAY_BIN", ""),
         "xrayApiPort": int(os.environ.get("XRAY_API_PORT", "10085")),
         "realityDest": os.environ.get("REALITY_DEST", "www.cloudflare.com:443"),
-        "defaultLocation": "loc_de",
+        "defaultLocation": "loc_main",
+    }
+
+
+def _main_location():
+    code, name, flag = DEFAULT_LOCATIONS[0]
+    return {
+        "id": "loc_" + code.lower(), "code": code, "name": name, "flag": flag,
+        "enabled": True, "endpoint": "", "sni": "",
+        "outbound": {"type": "direct", "address": "", "port": 0, "user": "", "pass": ""},
+        "builtin": True,
     }
 
 
 def _new_state():
     state = {
-        "version": 1,
+        "version": STATE_VERSION,
         "settings": _default_settings(),
-        "locations": [],
+        "locations": [_main_location()],
         "inbounds": [],
         "events": [],
         "meta": {"createdAt": now_ms()},
     }
-    for i, (code, name, flag) in enumerate(DEFAULT_LOCATIONS):
-        state["locations"].append({
-            "id": "loc_" + code.lower().replace("-", "_"),
-            "code": code, "name": name, "flag": flag,
-            "enabled": True, "endpoint": "",
-            "outbound": {"type": "direct", "address": "", "port": 0, "user": "", "pass": ""},
-            "builtin": True,
-        })
+    state["settings"]["defaultLocation"] = state["locations"][0]["id"]
     ensure_defaults(state)
     return state
 
 
 # --------------------------------------------------------------------------- io
+
+def _migrate(state):
+    """Upgrade old (multi-port / multi-location) state to the port-443 layout."""
+    changed = False
+    state.setdefault("settings", {}).update(
+        {k: v for k, v in _default_settings().items() if k not in state.get("settings", {})})
+    if state.get("version", 1) < STATE_VERSION:
+        # Drop the old auto-generated multi-port defaults and the fake built-in
+        # locations. Keep inbounds/locations the user made by hand.
+        state["inbounds"] = [i for i in state.get("inbounds", []) if not i.get("auto")]
+        state["locations"] = [l for l in state.get("locations", []) if not l.get("builtin")]
+        if not state["locations"]:
+            state["locations"] = [_main_location()]
+        main = state["locations"][0]
+        state["settings"]["defaultLocation"] = main["id"]
+        for inb in state["inbounds"]:
+            tpl = TEMPLATE_MAP.get(inb.get("templateId"))
+            if tpl and tpl.get("share443"):
+                inb["port"] = SHARED_PORT
+            inb["share443"] = bool(tpl and tpl.get("share443"))
+        state["version"] = STATE_VERSION
+        changed = True
+    changed = ensure_defaults(state) > 0 or changed
+    return changed
+
 
 def load():
     global _state
@@ -78,11 +107,9 @@ def load():
             if os.path.exists(STATE_FILE):
                 with open(STATE_FILE, "r", encoding="utf-8") as fh:
                     _state = json.load(fh)
-                # migrate / fill missing settings keys
                 for k, v in _default_settings().items():
-                    _state["settings"].setdefault(k, v)
-                if not _state["inbounds"]:
-                    ensure_defaults(_state)
+                    _state.setdefault("settings", {}).setdefault(k, v)
+                if _migrate(_state):
                     save(_state)
             else:
                 _state = _new_state()
@@ -141,10 +168,38 @@ def template_of(inb):
     return TEMPLATE_MAP.get(inb.get("templateId"), TEMPLATES[0])
 
 
+def default_location_id(state):
+    lid = state["settings"].get("defaultLocation") or ""
+    loc = get_location(state, lid)
+    if loc and loc.get("enabled", True):
+        return lid
+    for loc in state["locations"]:
+        if loc.get("enabled", True):
+            return loc["id"]
+    return state["locations"][0]["id"] if state["locations"] else ""
+
+
+def is_shared_inbound(inb):
+    """True when this inbound lives inside the shared port-443 listener stack."""
+    tpl = TEMPLATE_MAP.get(inb.get("templateId"))
+    return bool(tpl and tpl.get("share443") and int(inb.get("port") or 0) == SHARED_PORT)
+
+
 # -------------------------------------------------------------------- factories
 
 def _used_ports(state, ignore_id=None):
-    return {i["port"] for i in state["inbounds"] if i["id"] != ignore_id}
+    """TCP ports used by inbounds that are NOT part of the shared 443 stack."""
+    used = set()
+    for i in state["inbounds"]:
+        if i["id"] == ignore_id:
+            continue
+        if is_shared_inbound(i):
+            continue
+        tpl = TEMPLATE_MAP.get(i.get("templateId"))
+        if tpl and tpl.get("share443") and int(i.get("port") or 0) != SHARED_PORT:
+            continue
+        used.add(i["port"])
+    return used
 
 
 def next_free_port(state, start):
@@ -195,7 +250,6 @@ def new_client(inb, email, index=0, state=None):
         cl["publicKey"] = pub
         cl["address"] = f"10.{net}.{index + 1}.2/32"
     elif not tpl.get("multiUser", False):
-        # single-user protocols share the inbound secret
         cl["password"] = inb.get("password", cl["password"])
         cl["uuid"] = inb.get("uuid", cl["uuid"])
         cl["username"] = inb.get("username", "sp")
@@ -210,18 +264,22 @@ def new_inbound(state, template_id, location_id, port=None, remark="", enabled=T
     loc = get_location(state, location_id)
     if not loc:
         raise ValueError("unknown location: %s" % location_id)
-    if port is None:
-        port = 0
-    if not port:
-        if auto:
-            li = state["locations"].index(loc)
-            ti = TEMPLATES.index(tpl)
-            port = next_free_port(state, AUTO_PORT_BASE + li * 100 + ti)
-        else:
+    shared = bool(tpl.get("share443"))
+    if shared:
+        # All shared templates share the single port 443 stack.
+        if any(i["templateId"] == template_id and is_shared_inbound(i) for i in state["inbounds"]):
+            raise ValueError(f"{tpl['name']} already exists on port {SHARED_PORT}")
+        port = SHARED_PORT
+    else:
+        if not port:
             port = next_free_port(state, CUSTOM_PORT_BASE)
-    port = int(port)
-    if port in _used_ports(state):
-        raise ValueError("port %s is already used" % port)
+        port = int(port)
+        if port == SHARED_PORT:
+            raise ValueError("port 443 is reserved for the shared configs")
+        if not (1 <= port <= 65535):
+            raise ValueError("port out of range")
+        if port in _used_ports(state):
+            raise ValueError("port %s is already used" % port)
 
     inb = {
         "id": "ib_" + secrets.token_hex(5),
@@ -232,15 +290,16 @@ def new_inbound(state, template_id, location_id, port=None, remark="", enabled=T
         "core": tpl["core"],
         "port": port,
         "locationId": loc["id"],
-        "remark": remark or f"{loc['flag']} {loc['name']} | {tpl['name']}",
+        "remark": remark or tpl["name"],
         "enabled": bool(enabled),
         "auto": bool(auto),
+        "share443": shared,
         "flow": tpl.get("flow", ""),
         "method": tpl.get("method", ""),
         "serverName": "",
         "path": "",
         "hostHeader": "",
-        "serviceName": "",
+        "serviceName": tpl.get("serviceName", ""),
         "mode": "",
         "dest": "",
         "privateKey": "",
@@ -257,24 +316,27 @@ def new_inbound(state, template_id, location_id, port=None, remark="", enabled=T
     }
     proto = inb["protocol"]
     sec = inb["security"]
+    route = tpl.get("route", "")
 
     if sec == "reality":
         priv, pub = crypto.keypair(urlsafe=True)
         dest = state["settings"].get("realityDest", "www.cloudflare.com:443")
         inb.update({
             "privateKey": priv, "publicKey": pub,
-            "shortIds": ["", crypto.rand_hex(4)],
-            "dest": dest, "serverName": dest.split(":")[0], "fingerprint": "chrome",
+            "shortIds": [""], "dest": dest,
+            "serverName": dest.split(":")[0], "fingerprint": "chrome",
         })
-    if inb["transport"] == "ws":
+    if route == "path":
+        inb["path"] = tpl.get("routeValue") or "/" + inb["id"]
+    elif route == "sni":
+        # Fixed TLS server name (SNI) used by the 443 front to pick this backend.
+        inb["serverName"] = tpl.get("routeValue") or inb["id"]
+    elif inb["transport"] == "ws" or inb["transport"] == "httpupgrade" or inb["transport"] == "xhttp":
         inb["path"] = "/" + crypto.rand_hex(4)
-    elif inb["transport"] == "httpupgrade":
-        inb["path"] = "/" + crypto.rand_hex(4)
-    elif inb["transport"] == "xhttp":
-        inb["path"] = "/" + crypto.rand_hex(4)
-        inb["mode"] = "auto"
+        if inb["transport"] == "xhttp":
+            inb["mode"] = "auto"
     elif inb["transport"] == "grpc":
-        inb["serviceName"] = crypto.rand_hex(4)
+        inb["serviceName"] = inb["serviceName"] or crypto.rand_hex(4)
 
     if proto == "shadowsocks":
         inb["password"] = _ss_password(inb["method"])
@@ -290,17 +352,16 @@ def new_inbound(state, template_id, location_id, port=None, remark="", enabled=T
 
     if overrides:
         for k, v in overrides.items():
-            if k in inb or k in ("remark", "enabled", "serverName", "path", "serviceName",
-                                 "hostHeader", "mode", "dest", "fingerprint", "alpn",
-                                 "obfs", "obfsPassword", "password"):
+            if k in inb and k not in ("id", "templateId", "protocol", "transport",
+                                      "security", "core", "port", "share443", "auto"):
                 inb[k] = v
 
     if with_client:
         local = loc["code"].lower()
         if auto:
-            email = f"default@{local}-{tpl['id']}"
+            email = f"default@{tpl['id']}"
         else:
-            email = str((overrides or {}).get("email") or f"{local}-{tpl['id']}@panel").strip()
+            email = str((overrides or {}).get("email") or f"default@{tpl['id']}").strip()
         inb["clients"].append(new_client(inb, email, 0, state))
 
     state["inbounds"].append(inb)
@@ -308,20 +369,18 @@ def new_inbound(state, template_id, location_id, port=None, remark="", enabled=T
 
 
 def ensure_defaults(state, location_id=None):
-    """Auto-create every config type (template) for each enabled location."""
+    """Auto-create every default (port-443) config type once."""
     created = 0
-    for li, loc in enumerate(list(state["locations"])):
-        if location_id and loc["id"] != location_id:
+    loc = get_location(state, location_id) if location_id else get_location(state, default_location_id(state))
+    if not loc:
+        return 0
+    for tpl in DEFAULT_TEMPLATES:
+        exists = any(i["templateId"] == tpl["id"] and is_shared_inbound(i) for i in state["inbounds"])
+        if exists:
             continue
-        if not loc.get("enabled", True):
-            continue
-        existing = {(i["locationId"], i["templateId"]) for i in state["inbounds"] if i.get("auto")}
-        for ti, tpl in enumerate(TEMPLATES):
-            if (loc["id"], tpl["id"]) in existing:
-                continue
-            port = next_free_port(state, AUTO_PORT_BASE + li * 100 + ti)
-            new_inbound(state, tpl["id"], loc["id"], port=port, auto=True, enabled=True)
-            created += 1
+        new_inbound(state, tpl["id"], loc["id"], remark=f"{loc['flag']} {loc['name']} | {tpl['name']}".strip(),
+                    auto=True, enabled=True)
+        created += 1
     if created:
         save(state)
     return created
@@ -356,12 +415,6 @@ def add_location(state, data, generate=True):
         "builtin": False,
     }
     state["locations"].append(loc)
-    created = 0
-    if generate:
-        created = ensure_defaults(state, lid)
-    else:
-        save(state)
-    add_event(state, "LOCATIONS", f"Added location {loc['flag']} {loc['name']} ({code})" +
-              (f" with {created} default configs" if created else ""))
+    add_event(state, "LOCATIONS", f"Added location {loc['flag']} {loc['name']} ({code})")
     save(state)
-    return loc, created
+    return loc, 0

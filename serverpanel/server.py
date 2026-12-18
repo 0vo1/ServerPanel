@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import __version__, crypto, keepalive, links, store, xray
 from .catalog import (CORE_LABEL, EXTRA_LOCATIONS, OUTBOUND_TYPES, TEMPLATE_MAP,
-                      TEMPLATES, DEFAULT_LOCATIONS)
+                      TEMPLATES, DEFAULT_TEMPLATES, DEFAULT_LOCATIONS, SHARED_PORT)
 from .store import WEB_DIR, template_of
 
 HOST_FALLBACK = "127.0.0.1"
@@ -228,7 +228,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._overview(ctx)
         if method == "GET" and path == "/api/templates":
             return self._json({"ok": True, "templates": TEMPLATES, "outboundTypes": OUTBOUND_TYPES,
-                               "coreLabels": CORE_LABEL})
+                               "coreLabels": CORE_LABEL, "sharedPort": SHARED_PORT,
+                               "defaultTemplates": [t["id"] for t in DEFAULT_TEMPLATES]})
         if method == "GET" and path == "/api/locations":
             return self._locations(ctx)
         if method == "GET" and path == "/api/inbounds":
@@ -306,7 +307,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if method == "POST" and path == "/api/defaults/generate":
             body = self._body()
-            created = store.ensure_defaults(ctx.state, body.get("locationId"))
+            created = store.ensure_defaults(ctx.state, body.get("locationId") or None)
             if created:
                 store.add_event(ctx.state, "CONFIGS", f"Auto-generated {created} default configs")
                 store.save(ctx.state)
@@ -542,6 +543,9 @@ class Handler(BaseHTTPRequestHandler):
             "flag": loc.get("flag", "🌐"), "code": loc.get("code", "??"),
             "remark": inb.get("remark") or f"{loc.get('flag', '')} {loc.get('name', '')} | {tpl['name']}",
             "enabled": bool(inb.get("enabled", True)), "auto": bool(inb.get("auto")),
+            "share443": bool(store.is_shared_inbound(inb)),
+            "route": TEMPLATE_MAP.get(inb["templateId"], {}).get("route", ""),
+            "note": TEMPLATE_MAP.get(inb["templateId"], {}).get("note", ""),
             "multiUser": bool(tpl.get("multiUser")),
             "clientCount": len(clients),
             "clientsEnabled": sum(1 for c in clients if c.get("enabled", True)),
@@ -622,10 +626,14 @@ class Handler(BaseHTTPRequestHandler):
                 new_port = int(body["port"])
             except (TypeError, ValueError):
                 return self._err(400, "invalid port")
+            if template_of(inb).get("share443"):
+                new_port = SHARED_PORT
             if not (1 <= new_port <= 65535):
                 return self._err(400, "port out of range")
             if new_port != inb["port"] and new_port in store._used_ports(st, ignore_id=inbound_id):
                 return self._err(400, f"port {new_port} is already used")
+            if new_port != inb["port"] and new_port == SHARED_PORT:
+                return self._err(400, "port 443 is reserved for the shared configs")
             inb["port"] = new_port
         if "locationId" in body and store.get_location(st, body["locationId"]):
             inb["locationId"] = body["locationId"]
@@ -826,8 +834,8 @@ class Handler(BaseHTTPRequestHandler):
             e["singboxUrl"] = f"{ctx.base}/sub/{e['subId']}?format=singbox"
         return self._json({"ok": True, "configs": entries, "total": len(entries),
                            "subBase": ctx.base, "allSubUrl": f"{ctx.base}/sub/all/{st['settings']['subToken']}",
-                           "defaultsEnabled": sum(1 for i in st["inbounds"] if i.get("auto")),
-                           "expectedDefaults": sum(1 for l in st["locations"] if l.get("enabled", True)) * len(TEMPLATES)})
+                           "defaultsEnabled": sum(1 for i in st["inbounds"] if i.get("auto") and store.is_shared_inbound(i)),
+                           "expectedDefaults": len(DEFAULT_TEMPLATES)})
 
     # -------------------------------------------------------------- settings
     def _settings_get(self, ctx):

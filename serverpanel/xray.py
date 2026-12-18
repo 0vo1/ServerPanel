@@ -1,4 +1,17 @@
-"""Xray-core config generation and process supervision."""
+"""Xray-core config generation and process supervision.
+
+Port-443 multiplexer
+--------------------
+All default templates are served through one TCP listener on port 443:
+
+  * If a VLESS Reality inbound is enabled, it owns 0.0.0.0:443. Reality
+    clients connect straight to it. Every other connection (normal TLS) is
+    relayed to the internal TLS front on 127.0.0.1:TLS_FRONT_PORT.
+  * If Reality is disabled, the internal TLS front itself listens on 0.0.0.0:443.
+  * The TLS front serves VLESS+TLS (Vision) clients directly and falls back by
+    HTTP path or by SNI (server name) to plaintext backends on 127.0.0.1 for
+    every other protocol (WebSocket, gRPC, XHTTP, HTTPUpgrade, VMess, Trojan).
+"""
 import json
 import os
 import shutil
@@ -8,12 +21,40 @@ import threading
 import time
 
 from . import store
+from .catalog import BACKEND_PORT_BASE, TLS_FRONT_PORT
 from .links import _stream
 from .store import DATA_DIR, template_of
 
 XRAY_DIR = os.path.join(DATA_DIR, "xray")
 CONFIG_FILE = os.path.join(XRAY_DIR, "config.json")
 LOG_FILE = os.path.join(XRAY_DIR, "xray.log")
+
+
+def _backend_stream(inb):
+    """Plaintext (no TLS) transport settings for a 443 backend."""
+    net = inb["transport"]
+    st = {"network": net, "security": "none"}
+    if net == "ws":
+        st["wsSettings"] = {"path": inb.get("path") or "/"}
+    elif net == "grpc":
+        st["grpcSettings"] = {"serviceName": inb.get("serviceName") or "", "multiMode": False}
+    elif net == "xhttp":
+        st["xhttpSettings"] = {"path": inb.get("path") or "/", "mode": inb.get("mode") or "auto"}
+    elif net == "httpupgrade":
+        st["httpupgradeSettings"] = {"path": inb.get("path") or "/"}
+    elif net == "tcp":
+        st["tcpSettings"] = {"header": {"type": "none"}}
+    return st
+
+
+def _clients_for(proto, inb, clients):
+    if proto == "vless":
+        return [{"id": c["uuid"], "email": c["email"], "flow": inb.get("flow") or ""} for c in clients]
+    if proto == "vmess":
+        return [{"id": c["uuid"], "email": c["email"]} for c in clients]
+    if proto == "trojan":
+        return [{"password": c["password"], "email": c["email"]} for c in clients]
+    return []
 
 
 class XrayManager:
@@ -39,6 +80,107 @@ class XrayManager:
             return self.last_error or ""
 
     # -------------------------------------------------------- config builder
+    def _shared_stack(self, state, cfg, cert, key, route_tags):
+        """Add fronts + backends for all enabled shared port-443 inbounds."""
+        shared = []
+        for inb in state["inbounds"]:
+            if not store.is_shared_inbound(inb) or not inb.get("enabled", True):
+                continue
+            clients = [c for c in inb.get("clients", []) if c.get("enabled", True)]
+            if clients:
+                shared.append((inb, clients))
+        if not shared:
+            return
+        reality = next(((i, c) for i, c in shared if i["security"] == "reality"), None)
+        direct = next(((i, c) for i, c in shared if template_of(i).get("route") == "direct"), None)
+
+        tls_front = {
+            "tag": "front-tls", "listen": "127.0.0.1", "port": TLS_FRONT_PORT,
+            "protocol": "vless",
+            "settings": {
+                "clients": _clients_for("vless", direct[0], direct[1]) if direct else [],
+                "decryption": "none",
+                "fallbacks": [],
+            },
+            "streamSettings": {
+                "network": "tcp", "security": "tls",
+                "tlsSettings": {"certificates": [{"certificateFile": cert, "keyFile": key}]},
+            },
+            "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": False},
+        }
+        if direct:
+            route_tags.setdefault(direct[0]["locationId"], []).append("front-tls")
+
+        be_index = 0
+        for inb, clients in shared:
+            tpl = template_of(inb)
+            route = tpl.get("route", "")
+            if route == "reality":
+                continue
+            if route == "direct":
+                continue
+            be_port = BACKEND_PORT_BASE + be_index
+            be_index += 1
+            tag = "be-" + inb["id"]
+            if inb["protocol"] == "vless":
+                settings = {"clients": [{"id": c["uuid"], "email": c["email"]} for c in clients],
+                            "decryption": "none"}
+            else:
+                settings = {"clients": _clients_for(inb["protocol"], inb, clients)}
+            cfg["inbounds"].append({
+                "tag": tag, "listen": "127.0.0.1", "port": be_port,
+                "protocol": inb["protocol"], "settings": settings,
+                "streamSettings": _backend_stream(inb),
+                "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": False},
+            })
+            fb = {"dest": f"127.0.0.1:{be_port}"}
+            if route == "sni":
+                fb["name"] = inb.get("serverName") or ""
+            else:
+                fb["path"] = inb.get("path") or "/"
+            tls_front["settings"]["fallbacks"].append(fb)
+            route_tags.setdefault(inb["locationId"], []).append(tag)
+
+        # Reality front (if any) owns 0.0.0.0:443 and relays non-Reality TLS
+        # connections to the internal TLS front.
+        if reality:
+            r_inb, r_clients = reality
+            tls_front["listen"] = "127.0.0.1"
+            tls_front["port"] = TLS_FRONT_PORT
+            dest_host = (r_inb.get("serverName") or "www.cloudflare.com").split(":")[0]
+            short_ids = []
+            for i, _ in shared:
+                if i["security"] == "reality":
+                    for s in i.get("shortIds") or [""]:
+                        if s not in short_ids:
+                            short_ids.append(s)
+            cfg["inbounds"].insert(0, {
+                "tag": "front-reality", "listen": "0.0.0.0", "port": 443,
+                "protocol": "vless",
+                "settings": {
+                    "clients": _clients_for("vless", r_inb, r_clients),
+                    "decryption": "none",
+                },
+                "streamSettings": {
+                    "network": "tcp", "security": "reality",
+                    "realitySettings": {
+                        "show": False,
+                        "target": f"127.0.0.1:{TLS_FRONT_PORT}",
+                        "xver": 0,
+                        "serverNames": [dest_host],
+                        "privateKey": r_inb.get("privateKey", ""),
+                        "shortIds": short_ids or [""],
+                    },
+                },
+                "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": False},
+            })
+            route_tags.setdefault(r_inb["locationId"], []).append("front-reality")
+            cfg["inbounds"].append(tls_front)
+        else:
+            tls_front["listen"] = "0.0.0.0"
+            tls_front["port"] = 443
+            cfg["inbounds"].append(tls_front)
+
     def build_config(self, state):
         api_port = int(state["settings"].get("xrayApiPort", 10085))
         cert = state["settings"].get("tlsCert", "")
@@ -85,8 +227,12 @@ class XrayManager:
         cfg["outbounds"].append({"tag": "block", "protocol": "blackhole", "settings": {}})
 
         route_tags = {}
+        # 1. shared port-443 stack
+        self._shared_stack(state, cfg, cert, key, route_tags)
+
+        # 2. regular inbounds on their own ports
         for inb in state["inbounds"]:
-            if inb.get("core") != "xray" or not inb.get("enabled", True):
+            if store.is_shared_inbound(inb) or inb.get("core") != "xray" or not inb.get("enabled", True):
                 continue
             clients = [c for c in inb.get("clients", []) if c.get("enabled", True)]
             if not clients:
