@@ -44,8 +44,17 @@ def _default_settings():
         "xrayBin": os.environ.get("XRAY_BIN", ""),
         "xrayApiPort": int(os.environ.get("XRAY_API_PORT", "10085")),
         "realityDest": os.environ.get("REALITY_DEST", "www.cloudflare.com:443"),
+        "gatewayHost": (os.environ.get("SP_GATEWAY_HOST") or "").strip(),
+        "gatewayPort": _env_int("SP_GATEWAY_PORT"),
         "defaultLocation": "loc_main",
     }
+
+
+def _env_int(name):
+    try:
+        return int(os.environ.get(name) or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _main_location():
@@ -95,7 +104,7 @@ def _migrate(state):
             inb["share443"] = bool(tpl and tpl.get("share443"))
         state["version"] = STATE_VERSION
         changed = True
-    changed = ensure_defaults(state) > 0 or changed
+    changed = apply_gateway(state) > 0 or changed
     return changed
 
 
@@ -109,6 +118,16 @@ def load():
                     _state = json.load(fh)
                 for k, v in _default_settings().items():
                     _state.setdefault("settings", {}).setdefault(k, v)
+                # Gateway settings come from the deployment environment when set.
+                env_gh = (os.environ.get("SP_GATEWAY_HOST") or "").strip()
+                if env_gh:
+                    _state["settings"]["gatewayHost"] = env_gh
+                env_gp = (os.environ.get("SP_GATEWAY_PORT") or "").strip()
+                if env_gp:
+                    try:
+                        _state["settings"]["gatewayPort"] = int(env_gp)
+                    except ValueError:
+                        pass
                 if _migrate(_state):
                     save(_state)
             else:
@@ -183,6 +202,45 @@ def is_shared_inbound(inb):
     """True when this inbound lives inside the shared port-443 listener stack."""
     tpl = TEMPLATE_MAP.get(inb.get("templateId"))
     return bool(tpl and tpl.get("share443") and int(inb.get("port") or 0) == SHARED_PORT)
+
+
+def gateway_host(state):
+    """Public HTTPS gateway hostname (e.g. 8444-<id>.instabox.tech) or ''."""
+    return str(state.get("settings", {}).get("gatewayHost") or "").strip()
+
+
+def gateway_mode(state):
+    """True when configs are served through an HTTPS gateway in front of Xray."""
+    s = state.get("settings", {})
+    try:
+        port = int(s.get("gatewayPort") or 0)
+    except (TypeError, ValueError):
+        port = 0
+    return bool(gateway_host(state) and port > 0)
+
+
+def gateway_templates():
+    """Default templates that can pass an HTTPS/WebSocket gateway."""
+    return [t for t in DEFAULT_TEMPLATES if t.get("gateway")]
+
+
+def apply_gateway(state):
+    """Reconcile auto configs with the current mode (gateway or port-443).
+
+    In gateway mode only templates with gateway=True work (TLS ends at the
+    gateway, so only HTTP transports pass). Auto configs for other templates
+    are removed; in normal mode missing defaults are created again.
+    """
+    changed = 0
+    if gateway_mode(state):
+        keep = [i for i in state["inbounds"]
+                if not (i.get("auto") and not template_of(i).get("gateway"))]
+        removed = len(state["inbounds"]) - len(keep)
+        if removed:
+            state["inbounds"] = keep
+            changed += removed
+    changed += ensure_defaults(state)
+    return changed
 
 
 # -------------------------------------------------------------------- factories
@@ -374,7 +432,8 @@ def ensure_defaults(state, location_id=None):
     loc = get_location(state, location_id) if location_id else get_location(state, default_location_id(state))
     if not loc:
         return 0
-    for tpl in DEFAULT_TEMPLATES:
+    tpls = gateway_templates() if gateway_mode(state) else DEFAULT_TEMPLATES
+    for tpl in tpls:
         exists = any(i["templateId"] == tpl["id"] and is_shared_inbound(i) for i in state["inbounds"])
         if exists:
             continue

@@ -443,7 +443,9 @@ class Handler(BaseHTTPRequestHandler):
             "keepalive": {k: ks[k] for k in ("running", "boxName", "interval", "enabled", "hasKey")},
             "byProtocol": by_proto,
             "events": st["events"][:14],
-            "host": ctx.fallback_host,
+            "host": store.gateway_host(st) or ctx.fallback_host,
+            "gateway": {"enabled": store.gateway_mode(st), "host": store.gateway_host(st),
+                        "port": int(st["settings"].get("gatewayPort") or 0)},
             "subBase": ctx.base,
         })
 
@@ -832,10 +834,12 @@ class Handler(BaseHTTPRequestHandler):
             e["subUrl"] = f"{ctx.base}/sub/{e['subId']}?format=base64"
             e["clashUrl"] = f"{ctx.base}/sub/{e['subId']}?format=clash"
             e["singboxUrl"] = f"{ctx.base}/sub/{e['subId']}?format=singbox"
+        gw_mode = store.gateway_mode(st)
         return self._json({"ok": True, "configs": entries, "total": len(entries),
                            "subBase": ctx.base, "allSubUrl": f"{ctx.base}/sub/all/{st['settings']['subToken']}",
+                           "gatewayHost": store.gateway_host(st) or "", "gatewayMode": gw_mode,
                            "defaultsEnabled": sum(1 for i in st["inbounds"] if i.get("auto") and store.is_shared_inbound(i)),
-                           "expectedDefaults": len(DEFAULT_TEMPLATES)})
+                           "expectedDefaults": len(store.gateway_templates()) if gw_mode else len(DEFAULT_TEMPLATES)})
 
     # -------------------------------------------------------------- settings
     def _settings_get(self, ctx):
@@ -845,6 +849,7 @@ class Handler(BaseHTTPRequestHandler):
             "passwordHint": s["passwordHint"], "subToken": s["subToken"],
             "tlsCert": s["tlsCert"], "tlsKey": s["tlsKey"], "xrayBin": s["xrayBin"],
             "xrayApiPort": s["xrayApiPort"], "realityDest": s["realityDest"],
+            "gatewayHost": s.get("gatewayHost", ""), "gatewayPort": s.get("gatewayPort", 0),
             "defaultLocation": s["defaultLocation"],
         }, "locations": [{"id": l["id"], "name": l["name"], "flag": l["flag"]} for l in ctx.state["locations"]],
             "subBase": ctx.base})
@@ -861,6 +866,20 @@ class Handler(BaseHTTPRequestHandler):
                 s["xrayApiPort"] = int(body["xrayApiPort"])
             except (TypeError, ValueError):
                 pass
+        if "gatewayHost" in body:
+            gh = str(body["gatewayHost"] or "").strip()
+            gh = gh.split("://")[-1].split("/")[0]
+            s["gatewayHost"] = gh
+        if "gatewayPort" in body:
+            try:
+                gp = int(body["gatewayPort"] or 0)
+            except (TypeError, ValueError):
+                return self._err(400, "invalid gateway port")
+            if gp and not (1024 <= gp <= 65535):
+                return self._err(400, "gateway port must be between 1024 and 65535")
+            if gp and gp == getattr(self.server, "panel_port", 0):
+                return self._err(400, "gateway port must differ from the panel port")
+            s["gatewayPort"] = gp
         if body.get("rotateSubToken"):
             s["subToken"] = __import__("secrets").token_hex(16)
         new_token = None
@@ -874,6 +893,9 @@ class Handler(BaseHTTPRequestHandler):
             store.add_event(st, "SECURITY", "Admin password changed")
         elif "passwordHint" in body:
             s["passwordHint"] = str(body["passwordHint"]).strip()
+        gw_changed = store.apply_gateway(st)
+        if gw_changed:
+            store.add_event(st, "INBOUNDS", f"Config set updated for {'gateway' if store.gateway_mode(st) else 'port 443'} mode")
         store.add_event(st, "CONTROL", "Panel settings updated")
         store.save(st)
         xray.manager.sync(st)

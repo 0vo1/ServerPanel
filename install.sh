@@ -15,8 +15,15 @@
 #    PANEL_HOST=...         public IP / domain written into client configs
 #    PANEL_SUB_BASE=...     public base URL of the panel for subscription links
 #    REALITY_DEST=...       Reality camouflage (default www.cloudflare.com:443)
-#    INSTABOX_API_KEY=...   InstaBox API key (keep-alive agent)
+#    INSTABOX_API_KEY=...   InstaBox API key (keep-alive agent + port publishing)
 #    BOX_NAME=...           InstaBox machine name (keep-alive agent)
+#    SP_GATEWAY_HOST=...    public HTTPS gateway host (auto-detected on InstaBox)
+#    SP_GATEWAY_PORT=8444   machine port behind that gateway (auto-detected on InstaBox)
+#
+#  On InstaBox the machine has no public IP: traffic enters through an HTTPS
+#  gateway (https://<port>-<machine>.instabox.tech). With INSTABOX_API_KEY set
+#  the installer publishes the panel port and a gateway port (8444) and turns
+#  on gateway mode, so configs use the domain on port 443.
 #    KEEP_INTERVAL=60       keep-alive interval in seconds
 #    SP_DIR=/opt/serverpanel  install directory
 #    SKIP_XRAY=1            do not install Xray-core (panel-only mode)
@@ -31,7 +38,6 @@ INSTALL_DIR="${SP_DIR:-/opt/serverpanel}"
 ENV_DIR="${SP_ENV_DIR:-/etc/serverpanel}"
 ENV_FILE="$ENV_DIR/panel.env"
 SERVICE_NAME="serverpanel"
-PORT="${PANEL_PORT:-${PORT:-2083}}"
 XRAY_RELEASE_URL="${XRAY_RELEASE_URL:-}"
 
 RED=$'\033[1;31m'; GRN=$'\033[1;32m'; YLW=$'\033[1;33m'; CYN=$'\033[1;36m'; NC=$'\033[0m'
@@ -92,9 +98,12 @@ ok "python $($PY --version 2>&1 | awk '{print $2}') at $PY"
 PANEL_PASSWORD="${PANEL_PASSWORD:-}"; PANEL_HOST="${PANEL_HOST:-}"; PANEL_SUB_BASE="${PANEL_SUB_BASE:-}"
 REALITY_DEST="${REALITY_DEST:-}"; INSTABOX_API_KEY="${INSTABOX_API_KEY:-}"; BOX_NAME="${BOX_NAME:-}"
 KEEP_INTERVAL="${KEEP_INTERVAL:-}"
+GATEWAY_HOST="${SP_GATEWAY_HOST:-}"; GATEWAY_PORT="${SP_GATEWAY_PORT:-}"
+old_val() { { grep -E "^$1=" "$ENV_FILE" 2>/dev/null || true; } | tail -n1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//'; }
+PANEL_PORT="${PANEL_PORT:-${PORT:-}}"
 if [ -r "$ENV_FILE" ]; then
   # keep values from earlier installs unless explicitly overridden
-  old_val() { grep -E "^$1=" "$ENV_FILE" 2>/dev/null | tail -n1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//'; }
+  PANEL_PORT="${PANEL_PORT:-$(old_val PANEL_PORT)}"
   PANEL_PASSWORD="${PANEL_PASSWORD:-$(old_val PANEL_PASSWORD)}"
   PANEL_HOST="${PANEL_HOST:-$(old_val PANEL_HOST)}"
   PANEL_SUB_BASE="${PANEL_SUB_BASE:-$(old_val PANEL_SUB_BASE)}"
@@ -102,7 +111,10 @@ if [ -r "$ENV_FILE" ]; then
   INSTABOX_API_KEY="${INSTABOX_API_KEY:-$(old_val INSTABOX_API_KEY)}"
   BOX_NAME="${BOX_NAME:-$(old_val BOX_NAME)}"
   KEEP_INTERVAL="${KEEP_INTERVAL:-$(old_val KEEP_INTERVAL)}"
+  GATEWAY_HOST="${GATEWAY_HOST:-$(old_val SP_GATEWAY_HOST)}"
+  GATEWAY_PORT="${GATEWAY_PORT:-$(old_val SP_GATEWAY_PORT)}"
 fi
+PORT="${PANEL_PORT:-2083}"
 PANEL_PASSWORD="${PANEL_PASSWORD:-$($PY -c 'import secrets,string;a=string.ascii_letters+string.digits;print("".join(secrets.choice(a) for _ in range(16)))')}"
 PANEL_HOST="${PANEL_HOST:-auto}"
 PANEL_SUB_BASE="${PANEL_SUB_BASE:-}"
@@ -196,6 +208,36 @@ else
   warn "openssl missing — skipping certificate"
 fi
 
+# ---- InstaBox: publish panel port + a gateway port and enable gateway mode
+if [ -r /etc/instabox/identity ] && [ -n "$INSTABOX_API_KEY" ] && [ -z "$GATEWAY_HOST" ]; then
+  IB_MID="$(tr -d '[:space:]' < /etc/instabox/identity 2>/dev/null || true)"
+  if [ -n "$IB_MID" ]; then
+    [ -n "$GATEWAY_PORT" ] || GATEWAY_PORT=8444
+    [ "$GATEWAY_PORT" = "$PORT" ] && GATEWAY_PORT=8445
+    ib_publish() {
+      curl -fsS -m 20 -X POST "https://api.instabox.sh/v1/machines/${IB_MID}/ports" \
+        -H "Authorization: Bearer ${INSTABOX_API_KEY}" -H "Content-Type: application/json" \
+        -d "{\"port\": $1, \"name\": \"$2\"}" 2>/dev/null \
+      | "$PY" -c 'import sys,json
+try:
+    print(json.load(sys.stdin).get("url", ""))
+except Exception:
+    print("")' 2>/dev/null || true
+    }
+    if [ -z "$PANEL_SUB_BASE" ]; then
+      IB_URL="$(ib_publish "$PORT" "ServerPanel")"
+      if [ -n "$IB_URL" ]; then PANEL_SUB_BASE="$IB_URL"; ok "panel published at $PANEL_SUB_BASE"; fi
+    fi
+    IB_URL="$(ib_publish "$GATEWAY_PORT" "VPN gateway 443")"
+    if [ -n "$IB_URL" ]; then
+      GATEWAY_HOST="${IB_URL#https://}"; GATEWAY_HOST="${GATEWAY_HOST%/}"
+      ok "VPN gateway ready: https://${GATEWAY_HOST} -> machine port ${GATEWAY_PORT}"
+    else
+      warn "could not publish gateway port ${GATEWAY_PORT} — using normal port-443 mode"
+    fi
+  fi
+fi
+
 umask 077
 cat > "$ENV_FILE" <<EOF
 PANEL_PORT=${PORT}
@@ -203,6 +245,8 @@ PANEL_PASSWORD=${PANEL_PASSWORD}
 PANEL_HOST=${PANEL_HOST}
 PANEL_SUB_BASE=${PANEL_SUB_BASE}
 REALITY_DEST=${REALITY_DEST}
+SP_GATEWAY_HOST=${GATEWAY_HOST}
+SP_GATEWAY_PORT=${GATEWAY_PORT}
 SP_DATA_DIR=${INSTALL_DIR}/data
 SP_TLS_CERT=${CERT}
 SP_TLS_KEY=${KEY}
@@ -302,20 +346,28 @@ IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 [ -n "$IP" ] || IP="$(curl -fsS --max-time 4 https://api.ipify.org 2>/dev/null || echo 'YOUR_SERVER_IP')"
 if [ -n "$XRAY_BIN" ] || command -v xray >/dev/null 2>&1; then XRAY_LINE="installed ($(command -v xray || echo "$XRAY_BIN"))"; else XRAY_LINE="NOT installed — panel-only mode"; fi
 if [ "$KEEP_ENABLED" = "1" ]; then KEEP_LINE="enabled for box '${BOX_NAME}' every ${KEEP_INTERVAL}s"; else KEEP_LINE="not configured yet (open KEEP.EXE in the panel)"; fi
+if [ -n "$PANEL_SUB_BASE" ]; then PANEL_URL="${PANEL_SUB_BASE}"; else PANEL_URL="http://${IP}:${PORT}"; fi
+if [ -n "$GATEWAY_HOST" ]; then
+  CONFIG_LINE="4 configs (WebSocket / HTTPUpgrade) on port 443 via https://${GATEWAY_HOST}"
+  GW_NOTE="Gateway mode is ON: links use https://${GATEWAY_HOST} on port 443."
+else
+  CONFIG_LINE="12 configs ready, ALL on port 443"
+  GW_NOTE="If you have a domain, open Settings in the panel and set the server address."
+fi
 
 cat <<EOF
 
 ${GRN}+--------------------------------------------------------------------+${NC}
 ${GRN}|              SERVERPANEL 1.01 — INSTALL COMPLETE                    |${NC}
 ${GRN}+--------------------------------------------------------------------+${NC}
-  Panel URL      : ${CYN}http://${IP}:${PORT}${NC}
+  Panel URL      : ${CYN}${PANEL_URL}${NC}
   Username       : admin
   Password       : ${CYN}${PANEL_PASSWORD}${NC}
   Config file    : ${ENV_FILE}
   Data directory : ${INSTALL_DIR}/data
   Xray-core      : ${XRAY_LINE}
   Keep-alive     : ${KEEP_LINE}
-  Default configs: 12 configs ready, ALL on port 443
+  Default configs: ${CONFIG_LINE}
 
   Useful commands:
     systemctl status ${SERVICE_NAME}        service state
@@ -330,6 +382,5 @@ ${GRN}+--------------------------------------------------------------------+${NC
     4. Make sure TCP ${PORT} (panel) and TCP 443 (configs) are allowed in
        your provider firewall / security group.
 
-  Note: if you have a domain, open Settings in the panel and set the
-  server address (for example vpn.example.com) so links use that host.
+  Note: ${GW_NOTE}
 EOF

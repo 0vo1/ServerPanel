@@ -303,7 +303,7 @@
       '<div class="box"><div class="box-title">راه‌اندازی در ۳ قدم</div><div class="box-body">' +
         '<ul class="steps">' +
           '<li><span class="num done">۱</span><div class="txt">آدرس اتصال کانفیگ‌ها: <b class="rl">' + esc(ov.host) + '</b>' +
-            '<small>اگر دامنه دارید، از تنظیمات آدرس ثابت را وارد کنید.</small></div>' +
+            '<small>' + (ov.gateway && ov.gateway.enabled ? 'حالت گیت‌وی HTTPS فعال است — دامنه روی پورت 443.' : 'اگر دامنه دارید، از تنظیمات آدرس ثابت را وارد کنید.') + '</small></div>' +
             '<button class="btn mini" data-act="go" data-page="settings" type="button">تنظیمات</button></li>' +
           '<li><span class="num ' + (xs.running ? "done" : "") + '">۲</span><div class="txt">Xray-core ' +
             (xs.running ? "روشن است و روی پورت 443 گوش می‌دهد." : (xs.installed ? "خاموش است." : "نصب نیست.")) +
@@ -364,8 +364,12 @@
     const list = filteredConfigs();
     const protos = Array.from(new Set(S.configs.map((c) => c.protocol)));
     const meta = S.cfgMeta || {};
+    const gwLine = meta.gatewayMode
+      ? 'این سرور از طریق گیت‌وی HTTPS ارائه می‌شود: آدرس <b class="rl">' + esc(meta.gatewayHost) + '</b> روی <b>پورت 443</b>. ' +
+        'پس از عبور از گیت‌وی فقط کانفیگ‌های WebSocket و HTTPUpgrade کار می‌کنند (کانفیگ‌های فعال پایین). '
+      : 'همه کانفیگ‌های پیش‌فرض روی <b>پورت 443</b> هستند و از یک شنونده مشترک سرو می‌شوند. ';
     const html =
-      '<div class="note blue">همه کانفیگ‌های پیش‌فرض روی <b>پورت 443</b> هستند و از یک شنونده مشترک سرو می‌شوند. ' +
+      '<div class="note blue">' + gwLine +
         'یک کانفیگ را کپی کنید یا از لینک اشتراک استفاده کنید. ' +
         'کانفیگ‌های پیش‌فرض فعال: <b>' + (meta.defaultsEnabled || 0) + " از " + (meta.expectedDefaults || 0) + "</b></div>" +
       '<div class="toolbar">' +
@@ -731,6 +735,10 @@
         '<div class="form-row"><label>آدرس اشتراک (Sub base)</label><div class="ctl"><input type="text" id="sSubBase" value="' + esc(s.subBase) + '" placeholder="خالی = آدرس فعلی پنل"></div></div>' +
         '<div class="form-row"><label>مقصد Reality</label><div class="ctl"><input type="text" id="sRealityDest" value="' + esc(s.realityDest) + '" placeholder="www.cloudflare.com:443"><div class="hint">برای تغییر مقصد باید کانفیگ Reality را دوباره بسازید.</div></div></div>' +
       "</div></div>" +
+      '<div class="box"><div class="box-title">حالت گیت‌وی HTTPS (برای InstaBox)</div><div class="box-body">' +
+        '<div class="form-row"><label>دامنه گیت‌وی</label><div class="ctl"><input type="text" id="sGwHost" value="' + esc(s.gatewayHost || "") + '" placeholder="8444-xxxx.instabox.tech"><div class="hint">در سرورهای InstaBox آدرس عمومی با HTTPS است؛ TLS در گیت‌وی تمام می‌شود. اگر این دامنه را وارد کنید، همه لینک‌ها روی همین دامنه و پورت 443 ساخته می‌شوند.</div></div></div>' +
+        '<div class="form-row"><label>پورت داخلی گیت‌وی</label><div class="ctl"><input type="number" id="sGwPort" min="0" max="65535" value="' + (s.gatewayPort || 0) + '"><div class="hint">پورتی که در سرور به گیت‌وی اختصاص یافته (مثلاً 8444). صفر = حالت عادی پورت 443.</div></div></div>' +
+      "</div></div>" +
       '<div class="box"><div class="box-title">رمز عبور مدیر</div><div class="box-body">' +
         '<div class="form-row"><label>راهنمای رمز</label><div class="ctl"><input type="text" id="sHint" value="' + esc(s.passwordHint) + '"></div></div>' +
         '<div class="form-row"><label>رمز جدید</label><div class="ctl"><input type="password" id="sNewPass" autocomplete="new-password" placeholder="خالی = بدون تغییر"><div class="hint">حداقل ۴ کاراکتر.</div></div></div>' +
@@ -848,6 +856,8 @@
           host: $("sHost").value.trim() || "auto",
           subBase: $("sSubBase").value.trim(),
           realityDest: $("sRealityDest").value.trim() || "www.cloudflare.com:443",
+          gatewayHost: $("sGwHost").value.trim(),
+          gatewayPort: Number($("sGwPort").value || 0),
           passwordHint: $("sHint").value.trim(),
         };
         const np = $("sNewPass").value;

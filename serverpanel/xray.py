@@ -80,16 +80,57 @@ class XrayManager:
             return self.last_error or ""
 
     # -------------------------------------------------------- config builder
+    def _gateway_stack(self, cfg, shared, route_tags, gport):
+        """Plaintext front for an HTTPS gateway in front of Xray (InstaBox).
+
+        The gateway ends TLS and forwards HTTP/1.1 to this front. The front picks
+        the backend by request path (fallback), so WebSocket and HTTPUpgrade
+        configs pass. No TLS listener is built in this mode.
+        """
+        front = {
+            "tag": "front-gateway", "listen": "0.0.0.0", "port": gport,
+            "protocol": "vless",
+            "settings": {"clients": [], "decryption": "none", "fallbacks": []},
+            "streamSettings": {"network": "tcp", "security": "none"},
+        }
+        be_index = 0
+        for inb, clients in shared:
+            be_port = BACKEND_PORT_BASE + be_index
+            be_index += 1
+            tag = "be-" + inb["id"]
+            settings = {"clients": _clients_for(inb["protocol"], inb, clients)}
+            if inb["protocol"] == "vless":
+                settings["decryption"] = "none"
+            cfg["inbounds"].append({
+                "tag": tag, "listen": "127.0.0.1", "port": be_port,
+                "protocol": inb["protocol"], "settings": settings,
+                "streamSettings": _backend_stream(inb),
+            })
+            front["settings"]["fallbacks"].append({
+                "dest": f"127.0.0.1:{be_port}", "path": inb.get("path") or "/",
+            })
+            route_tags.setdefault(inb["locationId"], []).append(tag)
+        cfg["inbounds"].append(front)
+
     def _shared_stack(self, state, cfg, cert, key, route_tags):
         """Add fronts + backends for all enabled shared port-443 inbounds."""
         shared = []
+        gw_mode = store.gateway_mode(state)
         for inb in state["inbounds"]:
             if not store.is_shared_inbound(inb) or not inb.get("enabled", True):
+                continue
+            tpl = template_of(inb)
+            if gw_mode and not tpl.get("gateway"):
                 continue
             clients = [c for c in inb.get("clients", []) if c.get("enabled", True)]
             if clients:
                 shared.append((inb, clients))
         if not shared:
+            return
+        if gw_mode:
+            gport = int(state["settings"].get("gatewayPort") or 0)
+            if 1024 <= gport <= 65535:
+                self._gateway_stack(cfg, shared, route_tags, gport)
             return
         reality = next(((i, c) for i, c in shared if i["security"] == "reality"), None)
         direct = next(((i, c) for i, c in shared if template_of(i).get("route") == "direct"), None)
@@ -186,7 +227,7 @@ class XrayManager:
         cert = state["settings"].get("tlsCert", "")
         key = state["settings"].get("tlsKey", "")
         cfg = {
-            "log": {"loglevel": "warning"},
+            "log": {"loglevel": "warning", "access": "none"},
             "api": {"tag": "api", "services": ["HandlerService", "LoggerService", "StatsService"]},
             "stats": {},
             "policy": {
@@ -309,6 +350,11 @@ class XrayManager:
                 return False
             self.write_config(state)
             os.makedirs(XRAY_DIR, exist_ok=True)
+            try:
+                if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > 5 * 1024 * 1024:
+                    open(LOG_FILE, "w").close()
+            except OSError:
+                pass
             log = open(LOG_FILE, "ab")
             try:
                 self.proc = subprocess.Popen(

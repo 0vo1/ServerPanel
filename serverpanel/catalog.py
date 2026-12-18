@@ -15,6 +15,15 @@ share443 templates:
   route "path"     -> TLS front fallback by HTTP path to a local backend
   route "sni"      -> TLS front fallback by SNI (TLS server name) to a local backend
 
+gateway templates (gateway=True)
+-------------------------------
+Platforms such as InstaBox expose a machine only through an HTTPS gateway
+(https://<port>-<machine>.instabox.tech): TLS ends at the gateway and plain
+HTTP/1.1 (with WebSocket / HTTPUpgrade) reaches the machine. When the panel
+runs in gateway mode (settings gatewayHost + gatewayPort) Xray listens on the
+plaintext gatewayPort with a path-fallback front, and only these templates are
+created automatically. Their links use the gateway host on port 443.
+
 Templates with default=False are optional extras. They are NOT created
 automatically because they either cannot run on TLS 443 (plaintext / UDP) or
 need a separate server program (Hysteria2, TUIC, AnyTLS, NaiveProxy, MTProto,
@@ -26,7 +35,7 @@ def _tpl(id, name, protocol, transport, security, core, **kw):
     d = {
         "id": id, "name": name, "protocol": protocol, "transport": transport,
         "security": security, "core": core, "flow": "", "method": "",
-        "multiUser": True, "default": False, "share443": False,
+        "multiUser": True, "default": False, "share443": False, "gateway": False,
         "route": "", "routeValue": "", "note": "",
     }
     d.update(kw)
@@ -42,16 +51,16 @@ TEMPLATES = [
          flow="xtls-rprx-vision", default=True, share443=True, route="direct",
          note="VLESS + TLS + Vision on port 443."),
     _tpl("vless-ws", "VLESS WebSocket TLS", "vless", "ws", "tls", "xray",
-         default=True, share443=True, route="path", routeValue="/vlws"),
+         default=True, share443=True, gateway=True, route="path", routeValue="/vlws"),
     _tpl("vless-xhttp", "VLESS XHTTP TLS", "vless", "xhttp", "tls", "xray",
          default=True, share443=True, route="sni", routeValue="xhttp-vless.sp"),
     _tpl("vless-httpupgrade", "VLESS HTTPUpgrade TLS", "vless", "httpupgrade", "tls", "xray",
-         default=True, share443=True, route="path", routeValue="/vlup"),
+         default=True, share443=True, gateway=True, route="path", routeValue="/vlup"),
     _tpl("vless-grpc", "VLESS gRPC TLS", "vless", "grpc", "tls", "xray",
          default=True, share443=True, route="sni", routeValue="grpc-vless.sp",
          serviceName="grpcvless"),
     _tpl("vmess-ws", "VMess WebSocket TLS", "vmess", "ws", "tls", "xray",
-         default=True, share443=True, route="path", routeValue="/vmws"),
+         default=True, share443=True, gateway=True, route="path", routeValue="/vmws"),
     _tpl("vmess-tcp", "VMess TCP TLS", "vmess", "tcp", "tls", "xray",
          default=True, share443=True, route="sni", routeValue="tcp-vmess.sp"),
     _tpl("vmess-grpc", "VMess gRPC TLS", "vmess", "grpc", "tls", "xray",
@@ -60,7 +69,7 @@ TEMPLATES = [
     _tpl("trojan-tcp", "Trojan TLS", "trojan", "tcp", "tls", "xray",
          default=True, share443=True, route="sni", routeValue="tcp-trojan.sp"),
     _tpl("trojan-ws", "Trojan WebSocket TLS", "trojan", "ws", "tls", "xray",
-         default=True, share443=True, route="path", routeValue="/trws"),
+         default=True, share443=True, gateway=True, route="path", routeValue="/trws"),
     _tpl("trojan-grpc", "Trojan gRPC TLS", "trojan", "grpc", "tls", "xray",
          default=True, share443=True, route="sni", routeValue="grpc-trojan.sp",
          serviceName="grpctrojan"),

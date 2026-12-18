@@ -5,16 +5,25 @@ import re
 from urllib.parse import quote
 
 from .catalog import TEMPLATE_MAP
-from .store import template_of
+from .store import gateway_host, gateway_mode, template_of
+
+GATEWAY_PUBLIC_PORT = 443
 
 
 # ------------------------------------------------------------------ helpers
 
 def resolve_host(state, loc, fallback=""):
+    gw = gateway_host(state)
+    if gw:
+        return gw
     host = (loc or {}).get("endpoint") or state["settings"].get("host") or ""
     if not host or host == "auto":
         host = fallback or "127.0.0.1"
     return host.split("://")[-1].split("/")[0]
+
+
+def _public_port(state, inb):
+    return GATEWAY_PUBLIC_PORT if gateway_mode(state) else inb["port"]
 
 
 def _pub_host(host):
@@ -105,16 +114,17 @@ def link_for(state, inb, cl, fallback_host=""):
     """Return the share link (or full config text for WireGuard)."""
     loc = next((l for l in state["locations"] if l["id"] == inb["locationId"]), None) or {
         "code": "XX", "name": "Unknown", "flag": "🌐", "endpoint": ""}
+    gw = gateway_host(state)
     host = resolve_host(state, loc, fallback_host)
-    port = inb["port"]
+    port = _public_port(state, inb)
     proto = inb["protocol"]
     net = inb["transport"]
     sec = inb["security"]
     remark = config_remark(inb, cl, loc)
-    sni = _sni(state, inb, loc, host)
+    sni = gw if (gw and sec == "tls") else _sni(state, inb, loc, host)
     fp = inb.get("fingerprint") or "chrome"
     path = inb.get("path") or "/"
-    host_header = inb.get("hostHeader") or ""
+    host_header = gw if (gw and net in ("ws", "httpupgrade", "xhttp")) else (inb.get("hostHeader") or "")
     service = inb.get("serviceName") or ""
 
     if proto == "vless":
@@ -232,7 +242,8 @@ def config_entry(state, inb, cl, fallback_host=""):
         "locationCode": loc["code"], "locationName": loc["name"], "flag": loc["flag"],
         "templateId": inb["templateId"], "template": tpl["name"],
         "protocol": inb["protocol"], "transport": inb["transport"], "security": inb["security"],
-        "core": inb["core"], "port": inb["port"], "remark": config_remark(inb, cl, loc),
+        "core": inb["core"], "port": _public_port(state, inb), "server": resolve_host(state, loc, fallback_host),
+        "remark": config_remark(inb, cl, loc),
         "format": link_format(inb), "link": link_for(state, inb, cl, fallback_host),
         "enabled": bool(inb.get("enabled", True) and cl.get("enabled", True)),
         "subId": cl.get("subId", ""),
@@ -271,12 +282,13 @@ def client_inbounds(state, sub_id):
 
 def _clash_proxy(state, inb, cl, fallback_host):
     loc = next((l for l in state["locations"] if l["id"] == inb["locationId"]), None) or {"endpoint": ""}
+    gw = gateway_host(state)
     host = resolve_host(state, loc, fallback_host)
-    port = inb["port"]
+    port = _public_port(state, inb)
     proto = inb["protocol"]
     net = inb["transport"]
     sec = inb["security"]
-    sni = _sni(state, inb, loc, host)
+    sni = gw if (gw and sec == "tls") else _sni(state, inb, loc, host)
     name = config_remark(inb, cl, loc)
     base = {"name": name, "server": host, "port": port}
     is_tls = sec in ("tls", "reality")
@@ -355,12 +367,13 @@ def _clash_proxy(state, inb, cl, fallback_host):
 
 def _singbox_outbound(state, inb, cl, fallback_host, tag):
     loc = next((l for l in state["locations"] if l["id"] == inb["locationId"]), None) or {"endpoint": ""}
+    gw = gateway_host(state)
     host = resolve_host(state, loc, fallback_host)
-    port = inb["port"]
+    port = _public_port(state, inb)
     proto = inb["protocol"]
     net = inb["transport"]
     sec = inb["security"]
-    sni = _sni(state, inb, loc, host)
+    sni = gw if (gw and sec == "tls") else _sni(state, inb, loc, host)
     fp = inb.get("fingerprint") or "chrome"
     o = {"type": proto, "tag": tag, "server": host, "server_port": port}
 
